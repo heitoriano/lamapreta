@@ -11,6 +11,7 @@ import Extrato from './Extrato.jsx';
 import { PESSOAS, RATEIO, VISAO_GERAL } from '../lib/constants.js';
 import { calcularPessoas, partesDaEntrada, visaoDe } from '../lib/calc.js';
 import { carregar, salvar, carregarAjustes, salvarAjustes, normalizarLista } from '../lib/storage.js';
+import { buscarDados, gravarDados, sair } from '../lib/nuvem.js';
 import { baixar } from '../lib/format.js';
 import { toCSV } from '../lib/csv.js';
 
@@ -24,22 +25,80 @@ export default function Painel() {
   const [filtros, setFiltros] = useState({ proprietario: '', setor: '', lote: '' });
   const [aviso, setAviso] = useState(null);
   const [pronto, setPronto] = useState(false);
+  const [sincronia, setSincronia] = useState({ estado: 'carregando', msg: '' });
   const inputImport = useRef(null);
+  const pendente = useRef(false);
+  const timerGravacao = useRef(null);
+  const ultimaLeitura = useRef(null);
+  // Só grava na nuvem depois de ler a nuvem com sucesso; sem isso, uma cópia antiga poderia sobrescrever tudo.
+  const leituraOk = useRef(false);
 
-  // Carrega do navegador só depois de montar, para não quebrar a renderização do servidor.
+  // Lê da nuvem. Se a nuvem estiver vazia e este aparelho tiver dados antigos, sobe esses dados uma vez.
+  async function lerNuvem({ migrar = false } = {}) {
+    try {
+      const remoto = await buscarDados();
+      ultimaLeitura.current = remoto.atualizadoEm;
+      const vazioNaNuvem = remoto.lancamentos.length === 0;
+      const local = carregar();
+      if (migrar && vazioNaNuvem && local.length > 0) {
+        setLancamentos(local);
+        setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
+        await gravarDados(local, carregarAjustes());
+        leituraOk.current = true;
+        setSincronia({ estado: 'ok', msg: 'Dados deste aparelho enviados para a nuvem' });
+        return;
+      }
+      leituraOk.current = true;
+      setLancamentos(remoto.lancamentos);
+      setAjustes({ ...AJUSTES_VAZIOS, ...remoto.ajustes });
+      setSincronia({ estado: 'ok', msg: '' });
+    } catch (erro) {
+      console.error(erro);
+      leituraOk.current = false;
+      setSincronia({ estado: 'erro', msg: 'Sem conexão com a nuvem. Mostrando os dados deste aparelho, sem enviar alterações.' });
+      setLancamentos(carregar());
+      setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
+    }
+  }
+
+  // Primeira carga, depois de montar (evita divergência na renderização do servidor).
   useEffect(() => {
-    setLancamentos(carregar());
-    setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
-    setPronto(true);
+    lerNuvem({ migrar: true }).finally(() => setPronto(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Ao voltar para a aba (ex.: abrir no celular), recarrega se não houver alteração pendente.
   useEffect(() => {
-    if (pronto) salvar(lancamentos);
-  }, [lancamentos, pronto]);
+    function aoVoltar() {
+      if (document.visibilityState === 'visible' && !pendente.current) lerNuvem();
+    }
+    document.addEventListener('visibilitychange', aoVoltar);
+    return () => document.removeEventListener('visibilitychange', aoVoltar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  // Grava na nuvem (com espera de 800 ms para agrupar alterações) e mantém cópia local.
   useEffect(() => {
-    if (pronto) salvarAjustes(ajustes);
-  }, [ajustes, pronto]);
+    if (!pronto) return;
+    salvar(lancamentos);
+    salvarAjustes(ajustes);
+    if (!leituraOk.current) return; // sem leitura da nuvem: não grava lá
+    pendente.current = true;
+    setSincronia((s) => ({ ...s, estado: 'salvando' }));
+    clearTimeout(timerGravacao.current);
+    timerGravacao.current = setTimeout(async () => {
+      try {
+        await gravarDados(lancamentos, ajustes);
+        pendente.current = false;
+        setSincronia({ estado: 'ok', msg: '' });
+      } catch (erro) {
+        console.error(erro);
+        pendente.current = false;
+        setSincronia({ estado: 'erro', msg: 'Não foi possível salvar na nuvem. Suas alterações continuam neste aparelho.' });
+      }
+    }, 800);
+    return () => clearTimeout(timerGravacao.current);
+  }, [lancamentos, ajustes, pronto]);
 
   useEffect(() => {
     if (!aviso) return;
@@ -166,12 +225,23 @@ export default function Painel() {
             <button onClick={exportarRelatorio} className="flex items-center gap-1.5 rounded-lg bg-ambar-500 px-3 py-1.5 font-semibold text-campo-900 hover:bg-ambar-600 hover:text-white">
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" /> Relatório (CSV)
             </button>
+            <button onClick={sair} className="rounded-lg bg-campo-700 px-3 py-1.5 hover:bg-campo-600">
+              Sair
+            </button>
             <input ref={inputImport} type="file" accept="application/json,.json" className="hidden" onChange={importarBackup} />
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 p-4">
+        {sincronia.estado === 'carregando' && <p className="text-sm text-campo-100">Carregando dados da nuvem…</p>}
+        {sincronia.estado === 'salvando' && <p className="text-sm text-campo-100">Salvando…</p>}
+        {sincronia.estado === 'erro' && (
+          <p role="alert" className="rounded-lg bg-red-900/60 px-3 py-2 text-sm text-red-100">{sincronia.msg}</p>
+        )}
+        {sincronia.estado === 'ok' && sincronia.msg && (
+          <p className="rounded-lg bg-campo-700 px-3 py-2 text-sm text-campo-100">{sincronia.msg}</p>
+        )}
         <LancamentoInteligente cabecasPorPessoa={cabecasPorPessoa} onSalvar={salvarNovos} />
 
         <Kpis resumo={resumo} visao={visao} calc={calc} />
