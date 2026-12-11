@@ -1,0 +1,222 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Beef, Download, FileSpreadsheet, Upload } from 'lucide-react';
+import LancamentoInteligente from './LancamentoInteligente.jsx';
+import Kpis from './Kpis.jsx';
+import Comparativo from './Comparativo.jsx';
+import SetorChart from './SetorChart.jsx';
+import CabecasPanel from './CabecasPanel.jsx';
+import Extrato from './Extrato.jsx';
+import { PESSOAS, RATEIO, VISAO_GERAL } from '../lib/constants.js';
+import { calcularPessoas, partesDaEntrada, visaoDe } from '../lib/calc.js';
+import { carregar, salvar, carregarAjustes, salvarAjustes, normalizarLista } from '../lib/storage.js';
+import { baixar } from '../lib/format.js';
+import { toCSV } from '../lib/csv.js';
+
+const VISOES = [VISAO_GERAL, ...PESSOAS];
+const AJUSTES_VAZIOS = Object.fromEntries(PESSOAS.map((p) => [p, 0]));
+
+export default function Painel() {
+  const [lancamentos, setLancamentos] = useState([]);
+  const [ajustes, setAjustes] = useState(AJUSTES_VAZIOS);
+  const [visao, setVisao] = useState(VISAO_GERAL);
+  const [filtros, setFiltros] = useState({ proprietario: '', setor: '', lote: '' });
+  const [aviso, setAviso] = useState(null);
+  const [pronto, setPronto] = useState(false);
+  const inputImport = useRef(null);
+
+  // Carrega do navegador só depois de montar, para não quebrar a renderização do servidor.
+  useEffect(() => {
+    setLancamentos(carregar());
+    setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
+    setPronto(true);
+  }, []);
+
+  useEffect(() => {
+    if (pronto) salvar(lancamentos);
+  }, [lancamentos, pronto]);
+
+  useEffect(() => {
+    if (pronto) salvarAjustes(ajustes);
+  }, [ajustes, pronto]);
+
+  useEffect(() => {
+    if (!aviso) return;
+    const t = setTimeout(() => setAviso(null), 8000);
+    return () => clearTimeout(t);
+  }, [aviso]);
+
+  const calc = useMemo(() => calcularPessoas(lancamentos, ajustes), [lancamentos, ajustes]);
+  const resumo = visaoDe(calc, visao);
+
+  const cabecasPorPessoa = useMemo(
+    () => Object.fromEntries(PESSOAS.map((p) => [p, calc.pessoas[p].cabecas])),
+    [calc],
+  );
+
+  const lotes = useMemo(() => [...new Set(lancamentos.map((l) => l.lote))].sort(), [lancamentos]);
+
+  // Um lançamento aparece na visão de uma pessoa se ela tiver alguma parte nele.
+  const daVisao = (l, v) =>
+    v === VISAO_GERAL || partesDaEntrada(l).some((p) => p.pessoa === v && (p.valor !== 0 || p.cabecas !== 0));
+
+  const filtrados = useMemo(
+    () =>
+      lancamentos
+        .filter(
+          (l) =>
+            daVisao(l, visao) &&
+            (!filtros.proprietario || l.proprietario === filtros.proprietario) &&
+            (!filtros.setor || l.setor === filtros.setor) &&
+            (!filtros.lote || l.lote === filtros.lote),
+        )
+        .sort((a, b) => b.data.localeCompare(a.data)),
+    [lancamentos, visao, filtros],
+  );
+
+  function salvarNovos(novos) {
+    const ids = novos.map((n) => n.id);
+    setLancamentos((atual) => [...novos, ...atual]);
+    setAviso({
+      msg: `${novos.length} lançamento(s) salvo(s).`,
+      desfazer: () => setLancamentos((atual) => atual.filter((l) => !ids.includes(l.id))),
+    });
+  }
+
+  function editar(alterado) {
+    setLancamentos((atual) => atual.map((l) => (l.id === alterado.id ? alterado : l)));
+  }
+
+  function excluir(id) {
+    if (!confirm('Excluir este lançamento?')) return;
+    setLancamentos((atual) => atual.filter((l) => l.id !== id));
+  }
+
+  function atribuirLote(lote, pessoa) {
+    let quantos = 0;
+    setLancamentos((atual) =>
+      atual.map((l) => {
+        if (l.lote !== lote || l.proprietario === RATEIO) return l;
+        quantos++;
+        return { ...l, proprietario: pessoa };
+      }),
+    );
+    setAviso({ msg: `${quantos} lançamento(s) do ${lote} agora são de ${pessoa}.` });
+  }
+
+  function exportarBackup() {
+    baixar('backup-gado.json', JSON.stringify(lancamentos, null, 2), 'application/json');
+  }
+
+  function exportarRelatorio() {
+    baixar('relatorio-gado.csv', '﻿' + toCSV(lancamentos, calc), 'text/csv;charset=utf-8');
+  }
+
+  async function importarBackup(e) {
+    const arquivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!arquivo) return;
+    try {
+      const dados = JSON.parse(await arquivo.text());
+      if (!Array.isArray(dados) || !dados.every((l) => l && l.data && l.valor != null)) {
+        throw new Error('arquivo fora do formato de backup');
+      }
+      if (!confirm(`Substituir os ${lancamentos.length} lançamentos atuais por ${dados.length} do arquivo?`)) return;
+      setLancamentos(normalizarLista(dados));
+      setAviso({ msg: 'Backup importado.' });
+    } catch (erro) {
+      setAviso({ msg: `Não consegui importar: ${erro.message}.` });
+    }
+  }
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-40 bg-campo-900 text-white shadow">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-3">
+            <Beef className="h-7 w-7 text-ambar-500" aria-hidden="true" />
+            <div>
+              <h1 className="text-lg font-bold">Gestão da Recria</h1>
+              <p className="text-xs text-campo-100/70">Compra, recria, rateio e vendas</p>
+            </div>
+          </div>
+
+          <nav className="flex flex-wrap gap-2" aria-label="Visão do painel">
+            {VISOES.map((v) => (
+              <button
+                key={v}
+                onClick={() => setVisao(v)}
+                className={`rounded-lg px-3 py-1.5 text-sm transition ${
+                  visao === v ? 'bg-ambar-500 font-semibold text-campo-900' : 'bg-campo-700 hover:bg-campo-600'
+                }`}
+              >
+                {v === VISAO_GERAL ? 'Visão Geral (Todos)' : v}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex flex-wrap gap-2 text-sm">
+            <button onClick={exportarBackup} className="flex items-center gap-1.5 rounded-lg bg-campo-700 px-3 py-1.5 hover:bg-campo-600">
+              <Download className="h-4 w-4" aria-hidden="true" /> Backup (JSON)
+            </button>
+            <button onClick={() => inputImport.current?.click()} className="flex items-center gap-1.5 rounded-lg bg-campo-700 px-3 py-1.5 hover:bg-campo-600">
+              <Upload className="h-4 w-4" aria-hidden="true" /> Importar backup
+            </button>
+            <button onClick={exportarRelatorio} className="flex items-center gap-1.5 rounded-lg bg-ambar-500 px-3 py-1.5 font-semibold text-campo-900 hover:bg-ambar-600 hover:text-white">
+              <FileSpreadsheet className="h-4 w-4" aria-hidden="true" /> Relatório (CSV)
+            </button>
+            <input ref={inputImport} type="file" accept="application/json,.json" className="hidden" onChange={importarBackup} />
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 p-4">
+        <LancamentoInteligente cabecasPorPessoa={cabecasPorPessoa} onSalvar={salvarNovos} />
+
+        <Kpis resumo={resumo} visao={visao} calc={calc} />
+
+        {visao === VISAO_GERAL && <Comparativo calc={calc} />}
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <SetorChart porSetor={resumo.porSetor} visao={visao} />
+          <CabecasPanel
+            ajustes={ajustes}
+            calc={calc}
+            lotes={lotes}
+            onAjustes={(p, v) => setAjustes((a) => ({ ...a, [p]: v }))}
+            onAtribuirLote={atribuirLote}
+          />
+        </div>
+
+        <Extrato
+          lancamentos={filtrados}
+          visao={visao}
+          filtros={filtros}
+          setFiltros={setFiltros}
+          lotes={lotes}
+          cabecasPorPessoa={cabecasPorPessoa}
+          onEditar={editar}
+          onExcluir={excluir}
+        />
+      </main>
+
+      {aviso && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl bg-campo-900 px-4 py-3 text-sm text-white shadow-lg">
+          <span>{aviso.msg}</span>
+          {aviso.desfazer && (
+            <button
+              onClick={() => {
+                aviso.desfazer();
+                setAviso(null);
+              }}
+              className="font-semibold text-ambar-500 hover:underline"
+            >
+              Desfazer
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
