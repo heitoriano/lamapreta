@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { Sparkles, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Camera, Sparkles, Trash2 } from 'lucide-react';
+import { supabase } from '../lib/supabase.js';
 import { COR_PROPRIETARIO, PESSOAS, RATEIO, SETORES, SETOR_POR_ID } from '../lib/constants.js';
 import { parseLocal } from '../lib/parser.js';
 import { calcularPartes } from '../lib/rateio.js';
@@ -18,10 +19,43 @@ export default function LancamentoInteligente({ cabecasPorPessoa, onSalvar }) {
   const [texto, setTexto] = useState('');
   const [rascunho, setRascunho] = useState(null);
   const [aviso, setAviso] = useState('');
+  const [lendoFoto, setLendoFoto] = useState(false);
+  const inputFoto = useRef(null);
 
-  function processar() {
-    if (!texto.trim()) return;
-    const itens = parseLocal(texto).map((i) => ({
+  // Lê uma foto de comprovante, transforma em frase e passa pela mesma revisão do texto.
+  async function lerFoto(e) {
+    const arquivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!arquivo) return;
+    setAviso('');
+    setLendoFoto(true);
+    try {
+      const imagem = await new Promise((ok, falha) => {
+        const leitor = new FileReader();
+        leitor.onload = () => ok(String(leitor.result).split(',')[1]);
+        leitor.onerror = falha;
+        leitor.readAsDataURL(arquivo);
+      });
+      const { data } = await supabase.auth.getSession();
+      const r = await fetch('/api/ler-comprovante', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${data.session?.access_token || ''}` },
+        body: JSON.stringify({ imagem, tipo: arquivo.type }),
+      });
+      const dados = await r.json();
+      if (!r.ok) throw new Error(dados.erro || 'Não consegui ler a foto.');
+      setTexto(dados.texto);
+      processar(dados.texto);
+    } catch (erro) {
+      setAviso(erro.message || 'Não consegui ler a foto. Digite o lançamento.');
+    } finally {
+      setLendoFoto(false);
+    }
+  }
+
+  function processar(valor = texto) {
+    if (!valor.trim()) return;
+    const itens = parseLocal(valor).map((i) => ({
       ...i,
       // Guarda o individual para quando o usuário alternar de volta para "Individual".
       individual: PESSOAS.includes(i.proprietario) ? i.proprietario : 'Heitor',
@@ -107,7 +141,22 @@ export default function LancamentoInteligente({ cabecasPorPessoa, onSalvar }) {
           className="flex-1 rounded-xl border-0 bg-white px-3 py-2 text-ardosia-700 placeholder:text-ardosia-500 focus:ring-2 focus:ring-ambar-500"
         />
         <button
-          onClick={processar}
+          onClick={() => inputFoto.current?.click()}
+          disabled={lendoFoto}
+          className="flex items-center justify-center gap-2 rounded-xl bg-campo-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-campo-600 disabled:opacity-50"
+        >
+          <Camera className="h-4 w-4" aria-hidden="true" /> {lendoFoto ? 'Lendo foto…' : 'Foto do comprovante'}
+        </button>
+        <input
+          ref={inputFoto}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={lerFoto}
+        />
+        <button
+          onClick={() => processar()}
           disabled={!texto.trim()}
           className="rounded-xl bg-ambar-500 px-5 py-2 font-semibold text-campo-900 transition hover:bg-ambar-600 hover:text-white disabled:opacity-50"
         >
