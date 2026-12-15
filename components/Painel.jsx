@@ -9,6 +9,9 @@ import SetorChart from './SetorChart.jsx';
 import CabecasPanel from './CabecasPanel.jsx';
 import Extrato from './Extrato.jsx';
 import Estoque from './Estoque.jsx';
+import NotaFiscal from './NotaFiscal.jsx';
+import ContasPagar from './ContasPagar.jsx';
+import { lancamentosDaNota, aplicarNaEstoque, contasDaNota, situacaoConta } from '../lib/nota.js';
 import { normalizarEstoque } from '../lib/estoque.js';
 import { PESSOAS, RATEIO, VISAO_GERAL } from '../lib/constants.js';
 import { calcularPessoas, partesDaEntrada, visaoDe } from '../lib/calc.js';
@@ -24,6 +27,7 @@ export default function Painel() {
   const [lancamentos, setLancamentos] = useState([]);
   const [ajustes, setAjustes] = useState(AJUSTES_VAZIOS);
   const [estoque, setEstoque] = useState([]);
+  const [contasPagar, setContasPagar] = useState([]);
   const [aba, setAba] = useState('painel');
   const [visao, setVisao] = useState(VISAO_GERAL);
   const [filtros, setFiltros] = useState({ proprietario: '', setor: '', lote: '' });
@@ -47,7 +51,7 @@ export default function Painel() {
       if (migrar && vazioNaNuvem && local.length > 0) {
         setLancamentos(local);
         setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
-        await gravarDados(local, carregarAjustes(), []);
+        await gravarDados(local, carregarAjustes(), [], []);
         leituraOk.current = true;
         setSincronia({ estado: 'ok', msg: 'Dados deste aparelho enviados para a nuvem' });
         return;
@@ -56,6 +60,7 @@ export default function Painel() {
       setLancamentos(remoto.lancamentos);
       setAjustes({ ...AJUSTES_VAZIOS, ...remoto.ajustes });
       setEstoque(normalizarEstoque(remoto.estoque));
+      setContasPagar(remoto.contasPagar);
       setSincronia({ estado: 'ok', msg: '' });
     } catch (erro) {
       console.error(erro);
@@ -93,7 +98,7 @@ export default function Painel() {
     clearTimeout(timerGravacao.current);
     timerGravacao.current = setTimeout(async () => {
       try {
-        await gravarDados(lancamentos, ajustes, estoque);
+        await gravarDados(lancamentos, ajustes, estoque, contasPagar);
         pendente.current = false;
         setSincronia({ estado: 'ok', msg: '' });
       } catch (erro) {
@@ -103,7 +108,18 @@ export default function Painel() {
       }
     }, 800);
     return () => clearTimeout(timerGravacao.current);
-  }, [lancamentos, ajustes, estoque, pronto]);
+  }, [lancamentos, ajustes, estoque, contasPagar, pronto]);
+
+  // Lança uma nota revisada: despesas, estoque e contas a pagar de uma vez.
+  function confirmarNota(nota) {
+    const novos = lancamentosDaNota(nota, cabecasPorPessoa);
+    setLancamentos((atual) => [...novos, ...atual]);
+    setEstoque((atual) => aplicarNaEstoque(atual, nota.itens, nota.fornecedor));
+    const contas = contasDaNota(nota);
+    setContasPagar((atual) => [...contas, ...atual]);
+    setAba('painel');
+    setSincronia({ estado: 'ok', msg: `Nota lançada: ${novos.length} despesa(s) e ${contas.length} conta(s) a pagar.` });
+  }
 
   useEffect(() => {
     if (!aviso) return;
@@ -208,6 +224,14 @@ export default function Painel() {
 
           <nav className="flex flex-wrap gap-2" aria-label="Visão do painel">
             <button
+              onClick={() => setAba(aba === 'contas' ? 'painel' : 'contas')}
+              className={`rounded-lg px-3 py-1.5 text-sm transition ${
+                aba === 'contas' ? 'bg-ambar-500 font-semibold text-campo-900' : 'bg-campo-700 hover:bg-campo-600'
+              }`}
+            >
+              Contas a pagar
+            </button>
+            <button
               onClick={() => setAba(aba === 'estoque' ? 'painel' : 'estoque')}
               className={`rounded-lg px-3 py-1.5 text-sm transition ${
                 aba === 'estoque' ? 'bg-ambar-500 font-semibold text-campo-900' : 'bg-campo-700 hover:bg-campo-600'
@@ -248,6 +272,7 @@ export default function Painel() {
 
       <main className="mx-auto max-w-7xl space-y-6 p-4">
         {aba === 'estoque' && <Estoque estoque={estoque} onChange={setEstoque} />}
+        {aba === 'contas' && <ContasPagar contas={contasPagar} onChange={setContasPagar} />}
         {aba === 'painel' && (<>
         {sincronia.estado === 'carregando' && <p className="text-sm text-campo-100">Carregando dados da nuvem…</p>}
         {sincronia.estado === 'salvando' && <p className="text-sm text-campo-100">Salvando…</p>}
@@ -271,6 +296,21 @@ export default function Painel() {
             </div>
           );
         })()}
+        {(() => {
+          const hoje = new Date().toISOString().slice(0, 10);
+          const avisar = contasPagar.filter((c) => ['vencida', 'proxima'].includes(situacaoConta(c, hoje)));
+          if (!avisar.length) return null;
+          const vencidas = avisar.filter((c) => situacaoConta(c, hoje) === 'vencida').length;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-100 px-3 py-2 text-sm text-red-900">
+              <span>
+                Contas a pagar: {vencidas > 0 ? `${vencidas} vencida(s)` : ''}{vencidas > 0 && avisar.length > vencidas ? ' e ' : ''}{avisar.length > vencidas ? `${avisar.length - vencidas} nos próximos 7 dias` : ''}
+              </span>
+              <button onClick={() => setAba('contas')} className="font-semibold underline">Ver contas</button>
+            </div>
+          );
+        })()}
+        <NotaFiscal onConfirmar={confirmarNota} />
         <LancamentoInteligente cabecasPorPessoa={cabecasPorPessoa} onSalvar={salvarNovos} />
 
         <Kpis resumo={resumo} visao={visao} calc={calc} />
