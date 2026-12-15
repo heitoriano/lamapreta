@@ -151,7 +151,6 @@ export default function LancamentoInteligente({ cabecasPorPessoa, onSalvar }) {
           ref={inputFoto}
           type="file"
           accept="image/*"
-          capture="environment"
           className="hidden"
           onChange={lerFoto}
         />
