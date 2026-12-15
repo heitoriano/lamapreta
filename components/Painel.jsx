@@ -8,6 +8,8 @@ import Comparativo from './Comparativo.jsx';
 import SetorChart from './SetorChart.jsx';
 import CabecasPanel from './CabecasPanel.jsx';
 import Extrato from './Extrato.jsx';
+import Estoque from './Estoque.jsx';
+import { normalizarEstoque } from '../lib/estoque.js';
 import { PESSOAS, RATEIO, VISAO_GERAL } from '../lib/constants.js';
 import { calcularPessoas, partesDaEntrada, visaoDe } from '../lib/calc.js';
 import { carregar, salvar, carregarAjustes, salvarAjustes, normalizarLista } from '../lib/storage.js';
@@ -21,6 +23,8 @@ const AJUSTES_VAZIOS = Object.fromEntries(PESSOAS.map((p) => [p, 0]));
 export default function Painel() {
   const [lancamentos, setLancamentos] = useState([]);
   const [ajustes, setAjustes] = useState(AJUSTES_VAZIOS);
+  const [estoque, setEstoque] = useState([]);
+  const [aba, setAba] = useState('painel');
   const [visao, setVisao] = useState(VISAO_GERAL);
   const [filtros, setFiltros] = useState({ proprietario: '', setor: '', lote: '' });
   const [aviso, setAviso] = useState(null);
@@ -43,7 +47,7 @@ export default function Painel() {
       if (migrar && vazioNaNuvem && local.length > 0) {
         setLancamentos(local);
         setAjustes({ ...AJUSTES_VAZIOS, ...carregarAjustes() });
-        await gravarDados(local, carregarAjustes());
+        await gravarDados(local, carregarAjustes(), []);
         leituraOk.current = true;
         setSincronia({ estado: 'ok', msg: 'Dados deste aparelho enviados para a nuvem' });
         return;
@@ -51,6 +55,7 @@ export default function Painel() {
       leituraOk.current = true;
       setLancamentos(remoto.lancamentos);
       setAjustes({ ...AJUSTES_VAZIOS, ...remoto.ajustes });
+      setEstoque(normalizarEstoque(remoto.estoque));
       setSincronia({ estado: 'ok', msg: '' });
     } catch (erro) {
       console.error(erro);
@@ -88,7 +93,7 @@ export default function Painel() {
     clearTimeout(timerGravacao.current);
     timerGravacao.current = setTimeout(async () => {
       try {
-        await gravarDados(lancamentos, ajustes);
+        await gravarDados(lancamentos, ajustes, estoque);
         pendente.current = false;
         setSincronia({ estado: 'ok', msg: '' });
       } catch (erro) {
@@ -98,7 +103,7 @@ export default function Painel() {
       }
     }, 800);
     return () => clearTimeout(timerGravacao.current);
-  }, [lancamentos, ajustes, pronto]);
+  }, [lancamentos, ajustes, estoque, pronto]);
 
   useEffect(() => {
     if (!aviso) return;
@@ -202,6 +207,14 @@ export default function Painel() {
           </div>
 
           <nav className="flex flex-wrap gap-2" aria-label="Visão do painel">
+            <button
+              onClick={() => setAba(aba === 'estoque' ? 'painel' : 'estoque')}
+              className={`rounded-lg px-3 py-1.5 text-sm transition ${
+                aba === 'estoque' ? 'bg-ambar-500 font-semibold text-campo-900' : 'bg-campo-700 hover:bg-campo-600'
+              }`}
+            >
+              Estoque
+            </button>
             {VISOES.map((v) => (
               <button
                 key={v}
@@ -234,6 +247,8 @@ export default function Painel() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 p-4">
+        {aba === 'estoque' && <Estoque estoque={estoque} onChange={setEstoque} />}
+        {aba === 'painel' && (<>
         {sincronia.estado === 'carregando' && <p className="text-sm text-campo-100">Carregando dados da nuvem…</p>}
         {sincronia.estado === 'salvando' && <p className="text-sm text-campo-100">Salvando…</p>}
         {sincronia.estado === 'erro' && (
@@ -242,6 +257,20 @@ export default function Painel() {
         {sincronia.estado === 'ok' && sincronia.msg && (
           <p className="rounded-lg bg-campo-700 px-3 py-2 text-sm text-campo-100">{sincronia.msg}</p>
         )}
+        {(() => {
+          const baixos = estoque.filter((i) => i.minimo > 0 && i.quantidade <= i.minimo);
+          if (!baixos.length) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ambar-500/20 px-3 py-2 text-sm text-ardosia-700">
+              <span>
+                Estoque baixo: {baixos.map((i) => (i.quantidade <= 0 ? `${i.nome} (zerado)` : i.nome)).join(', ')}
+              </span>
+              <button onClick={() => setAba('estoque')} className="font-semibold text-campo-900 underline">
+                Ver estoque
+              </button>
+            </div>
+          );
+        })()}
         <LancamentoInteligente cabecasPorPessoa={cabecasPorPessoa} onSalvar={salvarNovos} />
 
         <Kpis resumo={resumo} visao={visao} calc={calc} />
@@ -269,6 +298,7 @@ export default function Painel() {
           onEditar={editar}
           onExcluir={excluir}
         />
+        </>)}
       </main>
 
       {aviso && (
